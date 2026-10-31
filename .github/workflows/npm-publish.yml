@@ -38,4 +38,6 @@ jobs:
       - run: npm install -g npm@latest
       - run: npm ci
       - run: npm run build
-      - run: npm publish
+      # npm 11 requires an explicit dist-tag for prerelease versions (e.g. 0.3.1-alpha).
+      # Every release so far has gone out as `latest`, which `npm i -g` installs.
+      - run: npm publish --tag latest
