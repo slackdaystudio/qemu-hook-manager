@@ -73,6 +73,22 @@ sudo npm run qemu-hook-manager
 
 You still need to add the device to the VM itself (in virt-manager: *Add Hardware → PCI Host Device*, or a `<hostdev>` entry in the domain XML). qhm makes the device *available* to the VM when it starts; the VM's configuration decides that it *uses* it.
 
+### When your device shares a group with something you need
+
+Sometimes the device you want to pass through shares an IOMMU group with something the host can't do without, like a USB controller, a network card or the chipset. Since a group can only go to a VM as a whole, you'd lose those devices too. Try these in order:
+
+1. **Move the card to a different PCIe slot.** Slots wired straight to the CPU (usually the top x16 slot) often get their own group, while slots that run through the chipset tend to share one.
+2. **Check your BIOS/UEFI** for an update or for settings such as ACS, IOMMU or "PCIe ARI" support. These can split groups up on some boards.
+3. **As a last resort, use a kernel with the ACS override patch.** It makes the kernel treat devices as isolated even when the hardware doesn't say they are. You don't have to compile it yourself: prebuilt kernels such as [Liquorix](https://liquorix.net/) (Debian/Ubuntu), `linux-zen` (Arch) and the Proxmox kernel ship with it. Install one, add this to your kernel boot parameters and reboot:
+
+   ```
+   pcie_acs_override=downstream,multifunction
+   ```
+
+   Then run qhm again; your device should now show up in a group of its own. Check your kernel's documentation to confirm it supports the parameter.
+
+   > **This weakens isolation between devices.** Devices the override splits apart may still be able to read each other's memory, so a VM with a passed-through device could reach devices left with the host. That's usually acceptable on a personal desktop. Avoid it where the VM runs untrusted code or the host holds sensitive data.
+
 ### Things to know
 
 - **All passthrough-enabled VMs share one set of hooks.** Each one gets the same devices, so don't run two of them at the same time.
