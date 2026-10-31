@@ -12,13 +12,10 @@ vi.mock("node:fs/promises", () => ({
   mkdir: vi.fn(),
   readdir: vi.fn(),
   rm: vi.fn(),
-  copyFile: vi.fn(),
+  readFile: vi.fn(),
+  writeFile: vi.fn(),
   chown: vi.fn(),
   chmod: vi.fn(),
-}));
-
-vi.mock("envsub", () => ({
-  default: vi.fn(),
 }));
 
 vi.mock("sanitize-filename", () => ({
@@ -31,16 +28,15 @@ vi.mock("../general.js", () => ({
 }));
 
 // Import after mocks are set up
-const { mkdir, readdir, rm, copyFile, chown, chmod } = await import(
-  "node:fs/promises"
-);
-const envsub = (await import("envsub")).default;
+const { mkdir, readdir, rm, readFile, writeFile, chown, chmod } =
+  await import("node:fs/promises");
 const sanitize = (await import("sanitize-filename")).default;
 const { dirExists, ls } = await import("../general.js");
 const {
   cleanHooks,
   installHook,
   makeHookDirectories,
+  renderHookTemplate,
   QEMU_HOOK_DIR,
   HOOKS_ROOT,
 } = await import("../hooks.js");
@@ -91,13 +87,13 @@ describe("hooks.js", () => {
   describe("installHook", () => {
     beforeEach(() => {
       mockEnv.QHM_HOOKS_DIR = "/app/qemu_hook_skeleton";
-      copyFile.mockResolvedValue();
+      readFile.mockResolvedValue('IOMMU_GROUP="${IOMMU_GROUP_ID}"\n');
+      writeFile.mockResolvedValue();
       chown.mockResolvedValue();
       chmod.mockResolvedValue();
-      envsub.mockResolvedValue();
     });
 
-    it("should copy hook template to correct location", async () => {
+    it("should render hook template to correct location", async () => {
       await installHook(
         "0000:07:00.0",
         "prepare/begin",
@@ -105,9 +101,13 @@ describe("hooks.js", () => {
         false
       );
 
-      expect(copyFile).toHaveBeenCalledWith(
+      expect(readFile).toHaveBeenCalledWith(
         "/app/qemu_hook_skeleton/hooks/prepare/begin/qhm_bind_vfio_device.sh",
-        "/etc/libvirt/hooks/qemu.d/.qhm-passthrough/prepare/begin/qhm_bind_vfio_00000700.0.sh"
+        "utf8"
+      );
+      expect(writeFile).toHaveBeenCalledWith(
+        "/etc/libvirt/hooks/qemu.d/.qhm-passthrough/prepare/begin/qhm_bind_vfio_00000700.0.sh",
+        'IOMMU_GROUP="0000:07:00.0"\n'
       );
     });
 
@@ -121,9 +121,9 @@ describe("hooks.js", () => {
         true
       );
 
-      expect(copyFile).toHaveBeenCalledWith(
+      expect(readFile).toHaveBeenCalledWith(
         "/custom/hooks/prepare/begin/qhm_bind_vfio_device.sh",
-        expect.any(String)
+        "utf8"
       );
     });
 
@@ -149,7 +149,7 @@ describe("hooks.js", () => {
       expect(chown).toHaveBeenCalledWith(expect.any(String), 0, 0);
     });
 
-    it("should call envsub to substitute IOMMU_GROUP_ID", async () => {
+    it("should set ownership and permissions after writing", async () => {
       await installHook(
         "0000:07:00.0",
         "prepare/begin",
@@ -157,19 +157,23 @@ describe("hooks.js", () => {
         false
       );
 
-      expect(envsub).toHaveBeenCalledWith({
-        templateFile:
-          "/app/qemu_hook_skeleton/hooks/prepare/begin/qhm_bind_vfio_device.sh",
-        outputFile: expect.stringContaining("qhm_bind_vfio_"),
-        options: {
-          envs: [
-            {
-              name: "IOMMU_GROUP_ID",
-              value: "0000:07:00.0",
-            },
-          ],
-        },
-      });
+      const writeOrder = writeFile.mock.invocationCallOrder[0];
+      expect(chown.mock.invocationCallOrder[0]).toBeGreaterThan(writeOrder);
+      expect(chmod.mock.invocationCallOrder[0]).toBeGreaterThan(writeOrder);
+    });
+
+    it("should propagate errors reading the template", async () => {
+      readFile.mockRejectedValue(new Error("ENOENT"));
+
+      await expect(
+        installHook(
+          "0000:07:00.0",
+          "prepare/begin",
+          "qhm_bind_vfio_device.sh",
+          false
+        )
+      ).rejects.toThrow("ENOENT");
+      expect(writeFile).not.toHaveBeenCalled();
     });
 
     it("should sanitize IOMMU group in filename", async () => {
@@ -181,6 +185,31 @@ describe("hooks.js", () => {
       );
 
       expect(sanitize).toHaveBeenCalledWith("0000:07:00.0");
+    });
+  });
+
+  describe("renderHookTemplate", () => {
+    it("should replace every ${IOMMU_GROUP_ID} occurrence", () => {
+      expect(
+        renderHookTemplate("a=${IOMMU_GROUP_ID} b=${IOMMU_GROUP_ID}", "0000:07:00.0")
+      ).toBe("a=0000:07:00.0 b=0000:07:00.0");
+    });
+
+    it("should replace placeholders with a default value or padding", () => {
+      expect(
+        renderHookTemplate("${IOMMU_GROUP_ID:-none} ${ IOMMU_GROUP_ID }", "X")
+      ).toBe("X X");
+    });
+
+    it("should leave other variables and bare $IOMMU_GROUP_ID untouched", () => {
+      const template =
+        '${IOMMU_GROUP} ${OTHER} $IOMMU_GROUP_ID "${IOMMU_GROUP_ID_2}"';
+
+      expect(renderHookTemplate(template, "X")).toBe(template);
+    });
+
+    it("should not interpret $ sequences in the value", () => {
+      expect(renderHookTemplate("${IOMMU_GROUP_ID}", "$&$1")).toBe("$&$1");
     });
   });
 

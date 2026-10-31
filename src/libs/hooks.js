@@ -1,8 +1,14 @@
 import { env } from "node:process";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  rm,
+  readFile,
+  writeFile,
+  chown,
+  chmod,
+} from "node:fs/promises";
 import { join, sep } from "node:path";
-import { copyFile, chown, chmod } from "node:fs/promises";
-import envsub from "envsub";
 import sanitize from "sanitize-filename";
 import { dirExists, ls } from "./general.js";
 
@@ -17,6 +23,21 @@ export const QEMU_HOOK_DIR = "/etc/libvirt/hooks";
 
 // The root directory for our hooks on the host system
 export const HOOKS_ROOT = join(QEMU_HOOK_DIR, "qemu.d", ".qhm-passthrough");
+
+// Matches ${IOMMU_GROUP_ID} in hook templates, including the optional
+// ${IOMMU_GROUP_ID:-default} form and padding spaces inside the braces
+const IOMMU_GROUP_ID_PLACEHOLDER = /\$\{ *IOMMU_GROUP_ID(?::-[^}]*)? *\}/g;
+
+/**
+ * Replaces every IOMMU_GROUP_ID placeholder in a hook template.
+ *
+ * @param {string} template the hook template contents
+ * @param {string} iommuGroup the value to substitute
+ * @returns {string} the template with all placeholders replaced
+ */
+const renderHookTemplate = (template, iommuGroup) =>
+  // Use a replacer function so "$" sequences in the value are not interpreted
+  template.replace(IOMMU_GROUP_ID_PLACEHOLDER, () => iommuGroup);
 
 /**
  * Cleans up the hooks directory by removing any hooks found matching hooks
@@ -76,15 +97,6 @@ const installHook = async (
   fileName,
   useOwnHooks
 ) => {
-  const envSubOpts = {
-    envs: [
-      {
-        name: "IOMMU_GROUP_ID",
-        value: iommuGroup,
-      },
-    ],
-  };
-
   const hookTemplatePath = useOwnHooks
     ? join(env.QHM_HOOKS_DIR, hookName, fileName)
     : join(env.QHM_HOOKS_DIR, "hooks", hookName, fileName);
@@ -95,17 +107,13 @@ const installHook = async (
     fileName.replace("device", sanitize(iommuGroup))
   );
 
-  await copyFile(hookTemplatePath, hookPath);
+  const template = await readFile(hookTemplatePath, "utf8");
+
+  await writeFile(hookPath, renderHookTemplate(template, iommuGroup));
 
   await chown(hookPath, 0, 0);
 
   await chmod(hookPath, "755");
-
-  await envsub({
-    templateFile: hookTemplatePath,
-    outputFile: hookPath,
-    options: envSubOpts,
-  });
 };
 
-export { cleanHooks, installHook, makeHookDirectories };
+export { cleanHooks, installHook, makeHookDirectories, renderHookTemplate };
